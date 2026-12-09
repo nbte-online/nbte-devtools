@@ -26,7 +26,9 @@
 #define HS_APP_ON_CONNECTED    0xCC
 #define HS_APP_ON_DISCONNECTED 0xD0
 #define HS_APP_ON_RESPONSE     0xD4
+#define HS_APP_ON_INTERNAL     0xD8   /* void (*)(void *app, int a, int b): DSIPostInternalEvent landed */
 #define HS_APP_ON_EXIT_LOOP    0xDC
+#define HS_APP_CHANNEL         0xB0   /* int: the client's receive channel, made by DSIClientRun */
 
 #define HS_HUD_TERMINAL  0x82
 #define HS_OP_START_RESULT_ACK 0x6
@@ -49,6 +51,8 @@ struct hs_dsi {
     int (*Write)(void *stream, const void *data, int size, int align);
     int (*Read)(void *stream, void *data, int size, int align);
     int (*WriteString2)(void *stream, const char **text);
+    /* Wake the client loop from another thread: a pulse on `channel`; the loop calls HS_APP_ON_INTERNAL(app, a, b). */
+    int (*PostInternalEvent)(int channel, int zero, int kind, int a, int b);
     void (*SetCallback)(void *app, unsigned offset, void *function);
 };
 
@@ -73,5 +77,19 @@ void hs_control(uint8_t fblock);
 /* Send every message in order, each after the previous one was answered. Returns an hs_result. */
 int hs_run(const struct hs_dsi *dsi, const struct hs_message *messages, int count, const char *client_name,
            int verbose);
+
+/* Stream mode: one MOST session that stays open and sends batches as they come.
+ * hs_stream_offer (any thread) hands over one batch: messages separated by spaces, as on the command line.
+ * The newest batch wins: a batch that arrives while another is still being sent replaces any batch still
+ * waiting. An empty line ends the session once the batch still waiting, if any, went out. Returns 0, or -1 for a malformed line (nothing handed over). */
+int hs_stream_offer(const char *line);
+
+/* Call once before the thread that calls hs_stream_offer starts. */
+void hs_stream_prepare(const struct hs_dsi *dsi);
+
+/* Run stream mode for HUDTerminal instances `instances` (the keys must be up before the first batch goes out).
+ * Returns HS_OK after an empty line, HS_SETUP_FAILED when the session could not start or broke. */
+int hs_stream_run(const struct hs_dsi *dsi, const uint8_t *instances, int count, const char *client_name,
+                  int verbose);
 
 #endif

@@ -50,7 +50,26 @@ static struct {
     uint16_t device;
     struct key_state keys[MAX_KEYS];
     int key_count;
+    int batches;                  /* stream mode: batches sent in full */
 } g;
+
+/* ---- stream mode state ------------------------------------------------------------------------------------
+ * Triple buffer between hs_stream_offer (reader thread) and the DSI loop: the writer fills g_batches[g_back],
+ * then swaps it into g_middle with FRESH set; the loop swaps g_middle into g_front when FRESH is set. Neither
+ * side waits for the other and the newest batch always wins. */
+#define FRESH 4
+#define STREAM_REPLY_SECONDS 5        /* a message unanswered this long ends the process (exit 3) */
+
+struct batch {
+    int count;
+    struct hs_message messages[HS_MAX_MESSAGES];
+};
+
+static struct batch g_batches[3];
+static int g_back = 1, g_middle = 0, g_front = 2;
+static int g_streaming;               /* hs_stream_run is the caller */
+static int g_stop;                    /* atomic: end of input; honoured once no batch is waiting */
+static int g_live;                    /* atomic: the loop's channel exists, wake-ups can be posted */
 
 /* What hs_run addresses: HUDTerminal as a controller unless hs_host() chose an FBlock to host. */
 static struct {
@@ -215,6 +234,9 @@ static void finish(void)
             put16(stream, g.keys[i].key);
         send_request(stream, g_role.host ? REQ_UNREGISTER_DEVICES : REQ_UNREGISTER_DEV_CTRLS, g.dsi->CreateId());
     }
+    __atomic_store_n(&g_live, 0, __ATOMIC_SEQ_CST);
+    if (g_streaming)
+        alarm(0);
     g.dsi->ClientStop(g.app, 0);
 }
 
@@ -226,6 +248,7 @@ static void fail_setup(const char *why)
 }
 
 static void send_next(void);
+static void take_batch(void);
 
 static void register_keys(void)
 {
@@ -265,11 +288,27 @@ static void send_next(void)
     const struct hs_message *m;
     const struct key_state *key;
     if (g.next == g.count) {
-        finish();
+        if (!g_streaming) {
+            finish();
+            return;
+        }
+        /* Also reached once the keys are up: that ends the setup timeout, idle waiting has none. */
+        if (g.count)
+            g.batches++;
+        g.count = g.next = 0;
+        alarm(0);
+        take_batch();
         return;
     }
     m = &g.messages[g.next];
     key = key_for(m->instance);
+    if (!key) {
+        warn("inst %u: not registered (stream mode: name it in -s)", m->instance);
+        g.next++;
+        g.failed++;
+        send_next();
+        return;
+    }
     g.dsi->Open(stream);
     put32(stream, g.client);
     put32(stream, TRANSMISSION_CONTROL);
@@ -288,10 +327,13 @@ static void send_next(void)
     g.in_flight = g.next++;
     trace("send inst %u fkt %03x op %x len %u -> 0x%04x", m->instance, m->function, m->operation, m->length,
           key->device);
-    if (!send_request(stream, REQ_PROCESS_MESSAGE, g.dsi->CreateId()))
+    if (!send_request(stream, REQ_PROCESS_MESSAGE, g.dsi->CreateId())) {
         g.failed++;
-    else if (!g_role.host)
+    } else if (!g_role.host) {
+        if (g_streaming)
+            alarm(STREAM_REPLY_SECONDS);
         return;
+    }
     /* Not sent, or a hosted FBlock's message: nothing answers it (the MOST server reports no transmission
        record either), so the next one goes out at once. */
     g.in_flight = -1;
@@ -392,7 +434,10 @@ static void on_message(void *stream)
     if (kind == KIND_RECEIVED && status)
         return;
     if (operation == OP_RESULT_ACK) {
-        info("inst %u fkt %03x: ResultAck %s", instance, function, hex);
+        if (g_streaming)
+            trace("inst %u fkt %03x: ResultAck %s", instance, function, hex);
+        else
+            info("inst %u fkt %03x: ResultAck %s", instance, function, hex);
     } else if (operation == OP_ERROR_ACK || operation == OP_ERROR) {
         info("inst %u fkt %03x: %s %s", instance, function, operation == OP_ERROR ? "Error" : "ErrorAck", hex);
         g.failed++;
@@ -427,6 +472,9 @@ static void on_connected(void *app)
     for (i = 0; i < sizeof g_notifications / sizeof g_notifications[0]; i++)
         if (g.dsi->ClientSetNotification(g.app, g_notifications[i]) < 0)
             warn("DSIClientSetNotification(0x%08x) failed", (unsigned)g_notifications[i]);
+    /* DSIClientRun made the receive channel before calling us: from now on hs_stream_offer can wake the loop. */
+    if (g_streaming)
+        __atomic_store_n(&g_live, 1, __ATOMIC_SEQ_CST);
 }
 
 static void on_disconnected(void *app)
@@ -459,6 +507,71 @@ static void on_response(void *app, void *stream, const void *event)
 
 static void on_exit_loop(void *app) { (void)app; }
 
+/* ---- stream mode ----------------------------------------------------------------------------------------- */
+
+/* On the DSI thread: start the newest offered batch, if there is one and nothing is being sent. */
+static void take_batch(void)
+{
+    struct batch *b;
+    if (g.finished || g.in_flight >= 0 || g.next < g.count || !g.key_count || !all_keys_up())
+        return;
+    if (!(__atomic_load_n(&g_middle, __ATOMIC_ACQUIRE) & FRESH)) {
+        if (__atomic_load_n(&g_stop, __ATOMIC_ACQUIRE))
+            finish();
+        return;
+    }
+    g_front = __atomic_exchange_n(&g_middle, g_front, __ATOMIC_ACQ_REL) & 3;
+    b = &g_batches[g_front];
+    g.messages = b->messages;
+    g.count = b->count;
+    g.next = 0;
+    trace("batch of %d", g.count);
+    send_next();
+}
+
+static void on_internal(void *app, int a, int b)
+{
+    (void)app; (void)a; (void)b;
+    take_batch();
+}
+
+int hs_stream_offer(const char *line)
+{
+    struct batch *b = &g_batches[g_back];
+    char token[2 * HS_MAX_DATA + 32];
+    const char *p = line;
+    int count = 0;
+    while (*p) {
+        size_t n;
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+            p++;
+        if (!*p)
+            break;
+        n = strcspn(p, " \t\r\n");
+        if (n >= sizeof token || count == HS_MAX_MESSAGES)
+            return -1;
+        memcpy(token, p, n);
+        token[n] = 0;
+        if (hs_parse_message(token, &b->messages[count]) != 0)
+            return -1;
+        count++;
+        p += n;
+    }
+    if (count) {
+        b->count = count;
+        g_back = __atomic_exchange_n(&g_middle, g_back | FRESH, __ATOMIC_ACQ_REL) & 3;
+    } else {
+        __atomic_store_n(&g_stop, 1, __ATOMIC_RELEASE);
+    }
+    if (__atomic_load_n(&g_live, __ATOMIC_SEQ_CST)) {
+        int channel;
+        memcpy(&channel, (const char *)g.app + HS_APP_CHANNEL, sizeof channel);
+        if (g.dsi->PostInternalEvent(channel, 0, 1, 0, 0) == -1)
+            warn("could not wake the MOST loop");
+    }
+    return 0;
+}
+
 /* ---- run ------------------------------------------------------------------------------------------------- */
 
 static int collect_keys(const struct hs_message *messages, int count)
@@ -478,22 +591,20 @@ static int collect_keys(const struct hs_message *messages, int count)
     return 0;
 }
 
-int hs_run(const struct hs_dsi *dsi, const struct hs_message *messages, int count, const char *client_name,
-           int verbose)
+static void reset(const struct hs_dsi *dsi, const char *client_name, int verbose)
 {
-    int rc;
     memset(&g, 0, sizeof g);
     memset(g_app_memory, 0, sizeof g_app_memory);
     g.dsi = dsi;
     g.app = g_app_memory;
-    g.messages = messages;
-    g.count = count;
     g.in_flight = -1;
     g.client_name = client_name;
     g.verbose = verbose;
-    if (count <= 0 || count > HS_MAX_MESSAGES || collect_keys(messages, count) != 0)
-        return HS_SETUP_FAILED;
+}
 
+static int run_client(const struct hs_dsi *dsi)
+{
+    int rc;
     dsi->Init();
     rc = dsi->ClientInit(g.app, "DSYSMOSTServer", "MOSTSubSystem", 4, 5);
     if (rc != 0) {
@@ -504,8 +615,24 @@ int hs_run(const struct hs_dsi *dsi, const struct hs_message *messages, int coun
     dsi->SetCallback(g.app, HS_APP_ON_DISCONNECTED, (void *)on_disconnected);
     dsi->SetCallback(g.app, HS_APP_ON_RESPONSE, (void *)on_response);
     dsi->SetCallback(g.app, HS_APP_ON_EXIT_LOOP, (void *)on_exit_loop);
+    if (g_streaming)
+        dsi->SetCallback(g.app, HS_APP_ON_INTERNAL, (void *)on_internal);
     dsi->ClientRun(g.app);
     dsi->ClientFree(g.app);
+    return 0;
+}
+
+int hs_run(const struct hs_dsi *dsi, const struct hs_message *messages, int count, const char *client_name,
+           int verbose)
+{
+    g_streaming = 0;
+    reset(dsi, client_name, verbose);
+    g.messages = messages;
+    g.count = count;
+    if (count <= 0 || count > HS_MAX_MESSAGES || collect_keys(messages, count) != 0)
+        return HS_SETUP_FAILED;
+    if (run_client(dsi) != 0)
+        return HS_SETUP_FAILED;
 
     if (g.setup_failed || g.next < g.count || g.in_flight >= 0)
         return HS_SETUP_FAILED;
@@ -514,4 +641,38 @@ int hs_run(const struct hs_dsi *dsi, const struct hs_message *messages, int coun
     else
         info("%d/%d answered with ResultAck", g.count - g.failed, g.count);
     return g.failed ? HS_SOME_FAILED : HS_OK;
+}
+
+int hs_stream_run(const struct hs_dsi *dsi, const uint8_t *instances, int count, const char *client_name,
+                  int verbose)
+{
+    static struct hs_message keys_only[MAX_KEYS];
+    int i;
+    if (count <= 0 || count > MAX_KEYS)
+        return HS_SETUP_FAILED;
+    g_streaming = 1;
+    /* Not reset(): hs_stream_offer may already have run on the reader thread and must find g.dsi and g.app. */
+    g.messages = 0;
+    g.count = g.next = 0;
+    g.in_flight = -1;
+    g.failed = g.setup_failed = g.finished = g.batches = 0;
+    g.client = 0;
+    g.key_count = 0;
+    g.client_name = client_name;
+    g.verbose = verbose;
+    for (i = 0; i < count; i++)
+        keys_only[i].instance = instances[i];
+    if (collect_keys(keys_only, count) != 0 || run_client(dsi) != 0)
+        return HS_SETUP_FAILED;
+    if (g.setup_failed)
+        return HS_SETUP_FAILED;
+    info("stream: %d batches sent, %d messages failed", g.batches, g.failed);
+    return g.failed ? HS_SOME_FAILED : HS_OK;
+}
+
+void hs_stream_prepare(const struct hs_dsi *dsi)
+{
+    reset(dsi, "", 0);
+    g_middle &= 3;
+    g_stop = 0;
 }
