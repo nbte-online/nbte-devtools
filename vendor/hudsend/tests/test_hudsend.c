@@ -28,7 +28,14 @@ static struct {
     int stopped;
     int reply_op;              /* op the cluster answers with */
     int connect_keys;          /* 0: never report the target as up */
+    void (*on_internal)(void *, int, int);
+    void (*on_process)(int n); /* test hook: called after the n-th (from 1) message request */
+    int processed;
+    int wakeups, bad_wakeups;
 } fake;
+
+#define FAKE_CHANNEL  77
+#define EV_WAKE       0xFFFFFFFFu   /* fake only: a posted internal event */
 
 static void put(struct buffer *b, const void *data, int size, int align)
 {
@@ -105,6 +112,7 @@ static void set_callback(void *app, unsigned offset, void *function)
     if (offset == HS_APP_ON_CONNECTED) fake.on_connected = (void (*)(void *))function;
     if (offset == HS_APP_ON_DISCONNECTED) fake.on_disconnected = (void (*)(void *))function;
     if (offset == HS_APP_ON_RESPONSE) fake.on_response = (void (*)(void *, void *, const void *))function;
+    if (offset == HS_APP_ON_INTERNAL) fake.on_internal = (void (*)(void *, int, int))function;
 }
 
 static struct buffer *queue_event(uint32_t id)
@@ -178,6 +186,8 @@ static int fake_send_request(void *app, uint32_t id, uint32_t session, void *str
     r->id = id;
     r->data = fake.writing;
     react(id, fake.writing);
+    if (id == 0x02 && fake.on_process)
+        fake.on_process(++fake.processed);
     return (int)session;
 }
 
@@ -185,10 +195,17 @@ static int fake_client_run(void *app)
 {
     uint32_t stream[HS_STREAM_BYTES / 4];
     uint8_t event[16];
+    int channel = FAKE_CHANNEL;
+    memcpy((char *)app + HS_APP_CHANNEL, &channel, sizeof channel);
     fake.on_connected(app);
     while (!fake.stopped && fake.event_head < fake.event_count) {
         struct record *e = &fake.events[fake.event_head++];
         uint32_t type = 0;
+        if (e->id == EV_WAKE) {
+            if (fake.on_internal)
+                fake.on_internal(app, 0, 0);
+            continue;
+        }
         memset(stream, 0, sizeof stream);
         memcpy(event + HS_EVENT_TYPE, &type, 4);
         memcpy(event + HS_EVENT_ID, &e->id, 4);
@@ -198,10 +215,20 @@ static int fake_client_run(void *app)
     return 0;
 }
 
+static int fake_post_internal(int channel, int zero, int kind, int a, int b)
+{
+    (void)a; (void)b;
+    if (channel != FAKE_CHANNEL || zero != 0 || kind == -10)
+        fake.bad_wakeups++;
+    fake.wakeups++;
+    queue_event(EV_WAKE);
+    return 0;
+}
+
 static const struct hs_dsi g_fake_dsi = {
     fake_init, fake_client_init, fake_client_run, fake_client_stop, fake_client_free, fake_send_register,
     fake_set_notification, fake_send_request, fake_create_id, fake_open, fake_close, fake_write, fake_read,
-    fake_write_string, set_callback,
+    fake_write_string, fake_post_internal, set_callback,
 };
 
 static void reset(int reply_op, int connect_keys)
@@ -340,6 +367,50 @@ static void test_control_of_another_fblock(void)
     CHECK(take32(&request) == FAKE_CLIENT && take32(&request) == 1 && take16(&request) == 0x5200);
 }
 
+/* Stream mode: A goes out at once; B and C arrive while A is in flight, so only C follows; then the end. */
+static void stream_script(int n)
+{
+    if (n == 1) {
+        CHECK(hs_stream_offer("2:21B:01020304") == 0);          /* B */
+        CHECK(hs_stream_offer("2:220:0020 2:204:002001") == 0); /* C replaces B */
+        CHECK(hs_stream_offer("2:204:zz") != 0);                /* malformed: not handed over */
+    } else if (n == 3) {
+        CHECK(hs_stream_offer("") == 0);                         /* the end */
+    }
+}
+
+static void test_stream_newest_batch_wins_and_one_session(void)
+{
+    static const uint8_t instances[] = { 2 };
+    struct buffer request;
+    reset(0xD, 1);
+    hs_stream_prepare(&g_fake_dsi);
+    CHECK(hs_stream_offer("2:220:0020") == 0);                   /* A, before the session is up */
+    fake.on_process = stream_script;
+    CHECK(hs_stream_run(&g_fake_dsi, instances, 1, "nbte-hudtach", 0) == HS_OK);
+    /* name, register, A, C (two messages), unregister: B never went out */
+    CHECK(fake.request_count == 6);
+    CHECK(fake.requests[1].id == 0x01 && fake.requests[5].id == 0x05 && fake.stopped);
+    request = fake.requests[3].data;
+    take32(&request); take32(&request); take32(&request); take32(&request); take16(&request); take16(&request);
+    CHECK(take8(&request) == 0x82 && take8(&request) == 2 && take16(&request) == 0x220);
+    request = fake.requests[4].data;
+    take32(&request); take32(&request); take32(&request); take32(&request); take16(&request); take16(&request);
+    take8(&request); take8(&request);
+    CHECK(take16(&request) == 0x204);
+    CHECK(fake.wakeups == 3 && fake.bad_wakeups == 0);           /* B, C, the end; A came before the loop ran */
+}
+
+static void test_stream_unregistered_instance_is_skipped(void)
+{
+    static const uint8_t instances[] = { 2 };
+    reset(0xD, 1);
+    hs_stream_prepare(&g_fake_dsi);
+    CHECK(hs_stream_offer("0:204:002001 2:204:002001") == 0);
+    CHECK(hs_stream_offer("") == 0);
+    CHECK(hs_stream_run(&g_fake_dsi, instances, 1, "nbte-hudtach", 0) == HS_SOME_FAILED);
+}
+
 int main(void)
 {
     test_parse();
@@ -349,6 +420,8 @@ int main(void)
     test_client_name_is_sent();
     test_host_mode_registers_the_fblock_and_sends_without_waiting();
     test_control_of_another_fblock();
+    test_stream_newest_batch_wins_and_one_session();
+    test_stream_unregistered_instance_is_skipped();
     printf(g_failures ? "%d check(s) failed\n" : "all hudsend tests passed\n", g_failures);
     return g_failures != 0;
 }
