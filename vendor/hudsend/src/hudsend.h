@@ -74,6 +74,12 @@ int hs_parse_message(const char *text, struct hs_message *out);
 void hs_host(uint8_t fblock, uint16_t target);
 void hs_control(uint8_t fblock);
 
+/* The DSI transmission type of the messages sent (default 0). Unless `fixed`, a message refused with MOST error
+ * code 0x41 ("not available") while type 0 is in use is sent again with type 4, and type 4 stays for the rest of
+ * the process: some MINI clusters take only 4, the stock navigation's own type. hs_transmission_in_use says which. */
+void hs_transmission(uint32_t type, int fixed);
+uint32_t hs_transmission_in_use(void);
+
 /* Send every message in order, each after the previous one was answered. Returns an hs_result. */
 int hs_run(const struct hs_dsi *dsi, const struct hs_message *messages, int count, const char *client_name,
            int verbose);
