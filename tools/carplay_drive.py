@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """carplay_drive.py - a CarPlay drive without a phone, end to end in the emulator (T12, docs/carplay-nav.md).
 
-  tools/carplay_drive.py              the demo drive: iAP2 bytes -> hints -> apps/hudsend in the head unit -> 6WB
+  tools/carplay_drive.py              the demo drive: iAP2 bytes -> hints -> sdk/native/hudsend in the head unit -> 6WB
   tools/carplay_drive.py --steps 3    only the first hints
   tools/carplay_drive.py --keep       leave the last hint on the displays (default: hide it at the end)
   tools/carplay_drive.py --app        the same drive through the installed app (apps/playnav): the bytes go into
@@ -108,7 +108,7 @@ def drive_app(base_url, steps, keep):
 def main(argv):
     steps = int(argv[argv.index("--steps") + 1]) if "--steps" in argv else None
     if not os.path.exists(HUDSEND):
-        sys.exit("build apps/hudsend first (apps/hudsend/build.sh)")
+        sys.exit("build sdk/native/hudsend first (sdk/native/hudsend/build.sh)")
     base_url = runs.kombi_url()
     if not base_url:
         sys.exit("no 6WB with kombi-sim is running (tools/emu.py up)")

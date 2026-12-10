@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build hmictl (QNX 6.5 ARM, emulator dev tool): the apps/hudsend sender retargeted from MOST HUDTerminal (0x82)
+# Build hmictl (QNX 6.5 ARM, emulator dev tool): the sdk/native/hudsend sender retargeted from MOST HUDTerminal (0x82)
 # to the head unit's own MOST HMIControl FBlock (0xCF, instance 1), which HmiMain3D serves itself.
 #
 #   hmictl [-v] [-t SECONDS] 1:FKT:HEX...      e.g. PluginUnload 0xC33 / PluginLoad 0xC32 (see nbt_dev.py --hot)
