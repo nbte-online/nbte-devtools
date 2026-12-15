@@ -109,8 +109,9 @@ static void *read_batches(void *unused)
 
 static int usage(void)
 {
-    printf("usage: hudsend [-v] [-t SECONDS] [-n CLIENT_NAME] [-x 0|4] [-f FBLOCK | -H FBLOCK@NODE] INST:FKT[:OP]:HEX...\n"
+    printf("usage: hudsend [-v] [-q] [-t SECONDS] [-n CLIENT_NAME] [-x 0|4] [-f FBLOCK | -H FBLOCK@NODE] INST:FKT[:OP]:HEX...\n"
            "       hudsend [-v] [-t SECONDS] [-n CLIENT_NAME] [-x 0|4] -s INST[,INST]   (batches on standard input)\n"
+           "  -q               do not wait for each reply before the next message\n"
            "  -x TYPE          DSI transmission type, fixed (default 0, 4 after a refusal with code 41)\n"
            "  -f FBLOCK        control this FBlock (hex) instead of HUDTerminal 82\n"
            "  -H FBLOCK@NODE   host this FBlock here and send its messages to MOST node NODE (hex)\n");
@@ -127,6 +128,8 @@ int main(int argc, char **argv)
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-v")) {
             verbose = 1;
+        } else if (!strcmp(argv[i], "-q")) {
+            hs_no_wait(1);
         } else if (!strcmp(argv[i], "-t") && i + 1 < argc) {
             seconds = strtol(argv[++i], 0, 10);
             if (seconds < 1 || seconds > 600)

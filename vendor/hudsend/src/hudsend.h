@@ -79,6 +79,9 @@ void hs_control(uint8_t fblock);
  * the process: some MINI clusters take only 4, the stock navigation's own type. hs_transmission_in_use says which. */
 void hs_transmission(uint32_t type, int fixed);
 uint32_t hs_transmission_in_use(void);
+/* on: each message goes out without waiting for the cluster's reply (replies and errors are not counted).
+ * Faster (the 6WA answers ~4 a second), at the risk of the cluster dropping some. */
+void hs_no_wait(int on);
 
 /* Send every message in order, each after the previous one was answered. Returns an hs_result. */
 int hs_run(const struct hs_dsi *dsi, const struct hs_message *messages, int count, const char *client_name,
