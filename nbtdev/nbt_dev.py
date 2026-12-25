@@ -79,11 +79,21 @@ def build(app):
     print(r.stdout.strip().splitlines()[-1] if r.stdout.strip() else "built")
 
 
+def is_web_app(folder):
+    """True for a web app: nbtapp.ini names a page (web=), there is no plugin library to load into the HMI."""
+    meta = nbt_apps.nbt_eco.load(folder) or {}
+    if any(name.endswith(".manifest") for name in os.listdir(folder)):
+        return False                                 # a plugin that also has a page (App Installer)
+    return bool(meta.get("web")) and os.path.isfile(os.path.join(folder, meta["web"]))
+
+
 def built_folder(app, folder):
     """Absolute path of a built app folder given with --from; DevError when it is not one."""
     folder = os.path.abspath(os.path.expanduser(folder))
     if not nbt_apps.NAME_RE.match(app):
         raise DevError("bad app name %r" % app)
+    if is_web_app(folder):
+        return folder
     missing = [name for name in (app, app + ".manifest") if not os.path.isfile(os.path.join(folder, name))]
     if missing:
         raise DevError("%s is not a built %s: no %s" % (folder, app, ", ".join(missing)))
@@ -186,7 +196,11 @@ def hot_install(s, app, src_dir, backup_root, state_path=HOT_STATE):
     (stop helper daemons, back up what is overwritten, write .part, sha256 read-back, mv). Returns the names sent."""
     names = sorted(n for n in os.listdir(src_dir) if os.path.isfile(os.path.join(src_dir, n))
                    and nbt_apps.NAME_RE.match(n))
-    if app not in names:
+    refused = sorted(n for n in os.listdir(src_dir) if not n.startswith(".") and n not in names
+                     and os.path.isfile(os.path.join(src_dir, n)))
+    if refused:
+        raise DevError("the installer would skip these files, shorten their names: %s" % ", ".join(refused))
+    if app not in names and not is_web_app(src_dir):
         raise DevError("%s has no %s binary" % (src_dir, app))
     local = {}
     for n in names:
@@ -349,7 +363,7 @@ def main(argv=None):
             src = a.source or (os.path.join(REPO, "packages", a.app) if a.app else None)
             if a.hot:
                 hot_install(s, a.app, src, BACKUP_ROOT)
-                if not a.no_restart:
+                if not a.no_restart and not is_web_app(src):
                     hot_reload(s, a.app)
                     restart_when_low(s, a.app)
                 return 0

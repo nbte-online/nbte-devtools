@@ -11,3 +11,7 @@ English: [README.md](README.md)
 ## Ліцензія
 
 PolyForm Noncommercial 1.0.0 (LICENSE.md): вільно для особистого, хобі, дослідницького та іншого некомерційного використання. Для комерційного потрібна окрема ліцензія: dev@nbte.online. Копія SDK у `vendor/nbte` — MIT ([nbte-sdk](https://github.com/nbte-online/nbte-sdk)).
+
+## Контакт
+
+Питання, ідеї, помилки: info@nbte.online. Встановити застосунки в авто: [nbte.online](https://nbte.online).

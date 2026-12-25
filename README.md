@@ -11,3 +11,7 @@ Built with [nbte-sdk](https://github.com/nbte-online/nbte-sdk); developer tools:
 ## Licence
 
 PolyForm Noncommercial 1.0.0 (see LICENSE.md): free for personal, hobby, research and other noncommercial use. Commercial use needs a separate licence: dev@nbte.online. The SDK copy in `vendor/nbte` is MIT ([nbte-sdk](https://github.com/nbte-online/nbte-sdk)).
+
+## Contact
+
+Questions, ideas, bug reports: info@nbte.online. Install the apps on your car: [nbte.online](https://nbte.online).

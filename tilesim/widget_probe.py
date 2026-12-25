@@ -71,7 +71,7 @@ def show(widget, columns, cells):
         target.write(views)
     with open(os.path.join(APP, "res", "weather.conf"), encoding="utf-8") as source:
         conf = source.read()
-    with open(os.path.join(STAGED, "weather.conf"), "w", encoding="utf-8") as target:
+    with open(os.path.join(STAGED, "weather.defaults.conf"), "w", encoding="utf-8") as target:
         target.write(conf + "picture_pad_cells=%s\n" % cells)
     stage_images_with_a_blank_kind()
     deploy()

@@ -174,6 +174,16 @@ class BuiltFolderTest(unittest.TestCase):
                 open(os.path.join(folder, name), "w").close()
             self.assertEqual(nbt_dev.built_folder("MyApp", folder), os.path.abspath(folder))
 
+    def test_accepts_a_web_app(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with open(os.path.join(folder, "nbtapp.ini"), "w") as fh:
+                fh.write("title=Dial\nweb=index.html\n")
+            self.assertFalse(nbt_dev.is_web_app(folder))
+            open(os.path.join(folder, "index.html"), "w").close()
+            self.assertEqual(nbt_dev.built_folder("Dial", folder), os.path.abspath(folder))
+            open(os.path.join(folder, "Dial.manifest"), "w").close()     # a plugin with a page of its own
+            self.assertFalse(nbt_dev.is_web_app(folder))
+
     def test_names_what_a_folder_lacks(self):
         with tempfile.TemporaryDirectory() as folder:
             open(os.path.join(folder, "MyApp"), "w").close()

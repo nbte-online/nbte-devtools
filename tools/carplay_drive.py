@@ -25,7 +25,7 @@ sys.path[:0] = [os.path.join(ROOT, "sdk"), os.path.join(ROOT, "vendor")]  # mono
 from nbte import hudterm, iap2, nav                                         # noqa: E402
 from nbte.emu import guest, runs                                            # noqa: E402
 
-HUDSEND = os.path.join(ROOT, "apps", "hudsend", "build", "hudsend")
+HUDSEND = os.path.join(ROOT, "sdk", "native", "hudsend", "build", "hudsend")
 GUEST_HUDSEND = "/dev/shmem/hudsend"
 OP_RESULT_ACK = 0xD
 APP_STATE = "/dev/shmem/playnav"
