@@ -55,12 +55,24 @@ class WatchTest(unittest.TestCase):
 class RestartTest(unittest.TestCase):
     def test_restart_uses_logging_copy_of_start_script(self):
         s = FakeSession([])
-        with redirect_stdout(io.StringIO()):
+        with redirect_stdout(io.StringIO()), mock.patch.object(nbt_dev, "free_mailbox"):
             nbt_dev.restart_hmi(s)
-        start = s.cmds[-1]
+        start = s.cmds[-2]
+        self.assertEqual(s.cmds[-1], "sh /dev/shmem/hmi-dev.sh")
         self.assertIn("slay -f HmiMain3D", start)
         self.assertIn(nbt_dev.HMI_LOG, start)
         self.assertIn(nbt_dev.HMI_SCRIPT, start)
+
+    def test_mailbox_of_a_killed_hmi_is_freed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "angle-mailbox.bin")
+            for before, after in ((b"I6MB\x04rest", b"I6MB\x00rest"), (b"I6MB\x01rest", b"I6MB\x00rest"),
+                                  (b"I6MB\x02rest", b"I6MB\x02rest"), (b"none\x04rest", b"none\x04rest")):
+                with open(path, "wb") as handle:
+                    handle.write(before)
+                nbt_dev.free_mailbox(path)
+                with open(path, "rb") as handle:
+                    self.assertEqual(handle.read(), after)
 
     def test_restart_refused_without_emulator_script(self):
         with self.assertRaises(nbt_dev.DevError):

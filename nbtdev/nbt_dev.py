@@ -32,6 +32,7 @@ an HMI started there), with output in /dev/shmem/hmi.log, and the HMI is watched
 load (e.g. a bad XML / model) is reported with the tail of that log instead of a silent black screen.
 """
 import argparse
+import glob
 import hashlib
 import json
 import os
@@ -52,6 +53,7 @@ HMI_SCRIPT = "/var/opt/hstest/hmi.sh"                  # the stock HMI start lin
 BOOT_SCRIPT = "/proc/boot/finish-root.sh"             # emulator image: boot script holding that line
 HMI_BINARY = "/opt/hmi/ID5/bin/HmiMain3D"
 HMI_LOG = "/dev/shmem/hmi.log"
+MAILBOX = "/tmp/idrive6-omap5-graphics.*/angle-mailbox.bin"  # on this computer: the emulator's graphics requests
 OTF_LIB = "/dev/shmem/libotftrace.so"                 # emulator only, see devtools/otftrace
 OTF_LOG = "/dev/shmem/otf.log"
 WATCH_SECONDS = 40
@@ -100,6 +102,16 @@ def built_folder(app, folder):
     return folder
 
 
+def free_mailbox(pattern=MAILBOX):
+    """Frees the emulator's graphics mailbox: a request that a killed HMI left there stops the next one for good."""
+    for name in glob.glob(pattern):
+        with open(name, "r+b") as handle:
+            head = handle.read(5)
+            if head[:4] == b"I6MB" and head[4:] in (b"\x01", b"\x04"):         # being written, answered
+                handle.seek(4)
+                handle.write(b"\x00")
+
+
 def restart_hmi(s):
     """Emulator only: restart HmiMain3D detached from any console, logging to HMI_LOG."""
     rc, _, err = s.run("test -f %s || { test -f %s && mkdir -p %s && "
@@ -111,9 +123,12 @@ def restart_hmi(s):
     # devtools/otftrace: when its library is in the guest, preload it so the HMI's OTF trace lands in OTF_LOG.
     cmd = ("P=; test -f %s && P=%s: && rm -f %s; "
            "sed -e 's#>/dev/ser1#>%s#' -e \"s#LD_PRELOAD=#LD_PRELOAD=$P#\" %s > /dev/shmem/hmi-dev.sh && "
-           "slay -f HmiMain3D 2>/dev/null; sleep 2; sh /dev/shmem/hmi-dev.sh"
+           "slay -f HmiMain3D 2>/dev/null; sleep 2; true"
            % (OTF_LIB, OTF_LIB, OTF_LOG, HMI_LOG, HMI_SCRIPT))
     rc, _, err = s.run(cmd, timeout=30)
+    if not rc:
+        free_mailbox()
+        rc, _, err = s.run("sh /dev/shmem/hmi-dev.sh", timeout=30)
     if rc:
         raise DevError("HMI start failed: %s" % err.strip())
     print("HMI restarted, watching %d s ..." % WATCH_SECONDS)

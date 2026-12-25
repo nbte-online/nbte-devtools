@@ -21,7 +21,9 @@ theme serves both files); a theme that matches nothing is an error.
 
 The focus marker, its arrows and glow, and the progress bars take their colour from scene.pbx files instead: named
 values CO_... of three floats. apply_marker() gives every yellow, orange or red one of them the marker colour of the
-theme and keeps its brightness; greys and whites stay. It is in place too, so the size does not change.
+theme and keeps its brightness; greys and whites stay. It is in place too, so the size does not change. Each new colour
+carries a mark of the stock one in bits too small to see: two stock colours never become the same one, so the running
+HMI can be taken from a theme to another one or back to the stock look (apps/themes/src/live.hpp).
 
 A theme with pictures is a folder with theme.json: nbte/theme_package.py has the format, `check` validates one and
 `roles` lists the pictures a theme can replace; `flat` writes a theme in the form the Themes app on the head unit
@@ -44,7 +46,8 @@ SCENE_COLOUR = re.compile(rb"\x0a(.)(CO[0-9]?(?:_[A-Z0-9_]+)?)\x12\x11\x2a\x0f"
                           rb"\x0d(....)\x15(....)\x1d(....)", re.DOTALL)
 # A warm colour has its smallest part below 7 tenths of red; above it the colour is a grey or nearly white.
 WARM_TENTHS = 7
-SCENE_ONE = 1 << 20                                 # the number 1.0 of a scene file as a whole number
+SCENE_ONE = 1 << 18                                 # the number 1.0 of a scene file as a whole number
+TAG_BITS = 5                                        # and the bits below it, which carry scene_tags()
 COLOUR_PATTERN = re.compile(r"^#?([0-9A-Fa-f]{6})([0-9A-Fa-f]{2})?$")
 
 
@@ -167,6 +170,21 @@ def apply_theme(data, colours):
     return bytes(patched), applied, missing
 
 
+def scene_tags(stored):
+    """Three numbers from 1 to 31 that stand for a stock colour (its 12 bytes)."""
+    value = 2166136261
+    for byte in stored:
+        value = (value ^ byte) * 16777619 & 0xFFFFFFFF
+    return [value // step % 31 + 1 for step in (1, 31, 31 * 31)]
+
+
+def scene_float(number, tag):
+    """The four bytes of a float: a whole number of SCENE_ONE with the tag in the bits below it."""
+    number = number << TAG_BITS | tag
+    surplus = max(0, number.bit_length() - 24)
+    return struct.pack("<f", (number >> surplus << surplus) / (SCENE_ONE << TAG_BITS))
+
+
 def apply_marker(data, colour):
     """Returns (patched bytes, colours changed) of a scene file: its warm colours in the hue of '#RRGGBB'."""
     patched, changed = bytearray(data), 0
@@ -178,9 +196,8 @@ def apply_marker(data, colour):
         warm = red > 0 and red >= max(green, blue) and min(green, blue) * 10 < red * WARM_TENTHS
         if match[1][0] != len(match[2]) or not warm:
             continue
-        for group, part in zip((3, 4, 5), accent):
-            patched[match.start(group):match.end(group)] = struct.pack(
-                "<f", red * part // (max(accent) or 1) / SCENE_ONE)
+        for group, part, tag in zip((3, 4, 5), accent, scene_tags(match[3] + match[4] + match[5])):
+            patched[match.start(group):match.end(group)] = scene_float(red * part // (max(accent) or 1), tag)
         changed += 1
     return bytes(patched), changed
 
